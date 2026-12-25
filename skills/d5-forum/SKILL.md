@@ -71,11 +71,18 @@ Follow this decision tree whenever the user asks for a D5 Forum action:
   (`py -3` or `python` on Windows; `python3` on macOS). No activation is needed.
 - Daily commands use only the standard library. For public browsing without an account,
   use `--anonymous` when requested or when no account is connected.
-- Only new browser authorization needs `cryptography`. On `missing_dependency`, explain
-  the install and obtain permission before running `d5forum setup`. This launcher-only
-  command installs [the requirements](scripts/requirements.txt) into the user’s
-  `D5ForumCLI/venv`. Retry `connect` through the same launcher after setup succeeds.
-  Never install into system Python. If Python is missing or too old, stop and request 3.10+.
+- Only a new browser authorization needs `cryptography>=42`. Run `connect` first,
+  **without `--install-deps`**. Do not pre-check a different Python or install globally.
+- On `missing_dependency`, **ask for a decision**, not just an error report. For example:
+  “首次授权需要下载 cryptography 到 D5 Forum 专用环境，不会修改系统 Python。是否安装并继续授权？”
+  Wait for explicit consent. If declined, stop. Authorization alone is not installation consent.
+- After approval, repeat the exact same `connect` command with `--install-deps` appended.
+  Preserve the site and scope, never add `--force`. Allow time for installation. The script
+  installs [the requirements](scripts/requirements.txt) into `D5ForumCLI/venv` and continues
+  authorization automatically. **Do not start a second connect**.
+- On `dependency_setup_failed`, report the failed step and stop. Do not loop or switch
+  to system pip. `d5forum setup` is an optional install-only command requiring permission.
+  If Python itself is missing or too old, request Python 3.10+.
 
 ---
 

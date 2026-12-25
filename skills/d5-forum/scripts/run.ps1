@@ -28,18 +28,5 @@ if ($venv -and (Test-PythonVersion $venvPython)) {
     throw 'D5 Forum requires Python 3.10 or newer (py -3 or python).'
 }
 
-if ($args.Count -gt 0 -and $args[0] -eq 'setup') {
-    if ($args.Count -ne 1) { throw 'Usage: run.ps1 setup' }
-    if (-not $venv) { throw 'LOCALAPPDATA is required for setup.' }
-    if ($exe -ne $venvPython) {
-        if (Test-Path -LiteralPath $venv) {
-            throw "The existing environment is unusable. Repair or move it before setup: $venv"
-        }
-        & $exe @flags -I -m venv $venv
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-    }
-    & $venvPython -I -m pip --require-virtualenv install -r (Join-Path $PSScriptRoot 'requirements.txt')
-} else {
-    & $exe @flags -I -B $cli @args
-}
+& $exe @flags -I -B $cli @args
 exit $LASTEXITCODE

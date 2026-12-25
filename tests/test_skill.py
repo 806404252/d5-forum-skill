@@ -13,7 +13,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import yaml
 
@@ -48,6 +48,7 @@ class LauncherTests(unittest.TestCase):
         self.project = base / "用户 project"
         self.project.mkdir()
         scripts = base / "My Skills 中文" / "d5-forum" / "scripts"
+        self.script = scripts / "d5_forum_tool.py"
         self.assertTrue((SKILL / "scripts").is_dir(), "Missing installable scripts")
         shutil.copytree(SKILL / "scripts", scripts)
         self.env = dict(os.environ, HOME=str(base), LOCALAPPDATA=str(base),
@@ -89,6 +90,21 @@ class LauncherTests(unittest.TestCase):
     def test_setup_leaves_an_unrecognized_environment_alone(self):
         self.venv.parents[1].mkdir(parents=True)
         self.launch("setup", code=1)
+        self.assertFalse(self.venv.exists())
+
+    @unittest.skipUnless(sys.platform == "win32", "Use temporary LOCALAPPDATA, never real Keychain")
+    def test_direct_agent_call_returns_a_confirmation_request(self):
+        # -S hides installed packages, reproducing an agent's bare interpreter.
+        result = subprocess.run(
+            [sys.executable, "-I", "-S", "-B", str(self.script), "connect", "--site", "cn",
+             "--read-only", "--detach"], cwd=self.project, env=self.env, capture_output=True,
+            stdin=subprocess.DEVNULL, timeout=15,
+        )
+        self.assertEqual(result.returncode, 1)
+        message = json.loads(result.stderr)
+        self.assertEqual(message["code"], "missing_dependency")
+        self.assertEqual(message["status"], "confirmation_required")
+        self.assertIn("--install-deps", message["error"])
         self.assertFalse(self.venv.exists())
 
 
@@ -142,4 +158,132 @@ class CliTests(unittest.TestCase):
                 self.cli._load_crypto()
         self.assertEqual(error.exception.code, "missing_dependency")
         self.assertIn("setup", str(error.exception))
+        self.assertIn("--install-deps", str(error.exception))
         self.assertNotIn("pip install", str(error.exception))
+
+
+class ConnectTests(unittest.TestCase):
+    """Run the real connect dispatch, stopping at the browser or interpreter boundary."""
+
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location("forum", SKILL / "scripts/d5_forum_tool.py")
+        self.cli = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.cli)
+        self.store = Mock()
+        self.store.load.return_value = None
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.base = Path(temp.name)
+        self.mock(patch.dict(os.environ, {"HOME": temp.name, "LOCALAPPDATA": temp.name}))
+        self.mock(patch.dict(sys.modules, {"cryptography": None}))
+        self.mock(patch.object(self.cli, "get_store", return_value=self.store))
+        self.mock(patch.object(self.cli, "_is_port_busy", return_value=False))
+        self.browser = self.mock(patch.object(self.cli, "_AuthServer", side_effect=AssertionError))
+        self.run = self.mock(patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0)))
+        self.terminal = self.mock(patch.object(sys, "stdin", new=io.StringIO()))
+        self.terminal.isatty = lambda: False
+
+    def mock(self, context):
+        value = context.start()
+        self.addCleanup(context.stop)
+        return value
+
+    def connect(self, *flags):
+        args = self.cli.build_parser().parse_args(["connect", "--site", "cn", *flags])
+        args.func(args)
+
+    def test_agent_needs_consent_and_does_not_wait_for_stdin(self):
+        self.terminal.readline = Mock(side_effect=AssertionError)
+        with self.assertRaises(self.cli.UserFacingError) as error:
+            self.connect("--detach")
+        self.assertEqual(error.exception.code, "missing_dependency")
+        self.assertIn("--install-deps", str(error.exception))
+        self.run.assert_not_called()
+        self.browser.assert_not_called()
+
+    def test_declining_install_stops_before_authorization(self):
+        self.terminal.isatty = lambda: True
+        self.terminal.readline = lambda: "n\n"
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(self.cli.UserFacingError) as error:
+            self.connect()
+        self.assertEqual(error.exception.code, "cancelled")
+        self.run.assert_not_called()
+
+    def test_approved_install_resumes_once_with_same_options(self):
+        python = self.base / "venv" / "python"
+        with patch.object(self.cli, "_install_dependencies", return_value=python) as install:
+            self.run.return_value.returncode = 7
+            with self.assertRaises(SystemExit) as result:
+                self.connect("--read-only", "--detach", "--install-deps")
+        self.assertEqual(result.exception.code, 7)
+        install.assert_called_once()
+        self.run.assert_called_once()
+        command = self.run.call_args.args[0]
+        self.assertEqual(Path(command[0]), python)
+        self.assertEqual(command[command.index("--site") + 1], "cn")
+        self.assertIn("--read-only", command)
+        self.assertIn("--detach", command)
+        self.assertNotIn("--force", command)
+        self.assertNotIn("--install-deps", command)
+        retry = self.cli.build_parser().parse_args(command[command.index("connect"):])
+        with self.assertRaises(self.cli.UserFacingError) as error:
+            retry.func(retry)
+        self.assertEqual(error.exception.code, "dependency_setup_failed")
+        self.run.assert_called_once()
+
+    def test_terminal_consent_preserves_foreground_mode(self):
+        self.terminal.isatty = lambda: True
+        self.terminal.readline = lambda: "yes\n"
+        with patch.object(self.cli, "_install_dependencies", return_value=self.base / "python"), \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.connect("--no-open", "--force")
+        command = self.run.call_args.args[0]
+        self.assertIn("--no-open", command)
+        self.assertIn("--force", command)
+        self.assertNotIn("--detach", command)
+
+    def test_failed_install_stops_without_browser_or_retry(self):
+        self.run.side_effect = subprocess.CalledProcessError(1, ["venv"])
+        with self.assertRaises(self.cli.UserFacingError) as error:
+            self.connect("--install-deps")
+        self.assertEqual(error.exception.code, "dependency_setup_failed")
+        self.run.assert_called_once()
+        self.browser.assert_not_called()
+
+    def test_direct_python_reuses_existing_environment_without_installing(self):
+        root, python = self.cli._venv_paths()
+        python.parent.mkdir(parents=True)
+        python.touch()
+        (root / "pyvenv.cfg").touch()
+        with self.assertRaises(SystemExit):
+            self.connect("--read-only", "--detach")
+        self.run.assert_called_once()
+        command = self.run.call_args.args[0]
+        self.assertEqual(Path(command[0]), python)
+        self.assertIn("--read-only", command)
+        self.assertNotIn("--install-deps", command)
+
+    def test_unusable_dedicated_interpreter_cannot_loop(self):
+        root, python = self.cli._venv_paths()
+        python.parent.mkdir(parents=True)
+        python.touch()
+        (root / "pyvenv.cfg").touch()
+        with patch.object(sys, "executable", str(python)), self.assertRaises(self.cli.UserFacingError) as error:
+            self.connect("--detach")
+        self.assertEqual(error.exception.code, "missing_dependency")
+        self.run.assert_not_called()
+
+    def test_existing_connection_skips_dependency_check(self):
+        self.store.load.return_value = ("fixture", "read", None)
+        with patch.object(self.cli, "get_identity", return_value="test"), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            self.connect("--read-only")
+        self.assertEqual(json.loads(out.getvalue())["status"], "already_connected")
+        self.run.assert_not_called()
+
+    def test_importable_dependency_skips_setup(self):
+        with patch.object(self.cli, "_load_crypto"), patch.object(self.cli, "_is_port_busy", return_value=True):
+            with self.assertRaises(self.cli.UserFacingError) as error:
+                self.connect("--install-deps")
+        self.assertEqual(error.exception.code, "port_busy")
+        self.run.assert_not_called()

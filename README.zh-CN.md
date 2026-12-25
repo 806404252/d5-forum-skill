@@ -51,10 +51,12 @@ macOS 终端：
 ## 账号授权
 
 1. 只看公开内容可跳过授权。要查看个人回复或私信，可以说：“帮我用只读权限连接 D5 中文论坛。” 若需要发帖，请求读写权限。默认是 `read,write`。
-2. 如果提示 `missing_dependency`，可同意助手安装依赖，或将上方命令的 `--help` 换成 `setup`。该操作会联网下载授权依赖，只装到专用虚拟环境，普通命令不会自动安装任何包。
+2. 如果缺少授权依赖，助手会先询问能否下载 `cryptography`。同意后，脚本会在专用虚拟环境里安装并继续本次授权，不修改系统 Python。拒绝则停止，不影响匿名浏览。
 3. 在浏览器确认域名、账号和权限后，点击 **Authorize**。授权窗口有效期为 15 分钟。完成后请助手检查连接状态。两个论坛要分别授权，端口占用时请先完成前一次授权。
 
-启动器会自动复用专用虚拟环境，无需激活：
+如果 WorkBuddy 只显示 `missing_dependency`，确认你愿意安装后，可以回复：“同意安装授权依赖，请在刚才的 connect 命令后加上 `--install-deps`，保持原站点和权限不变。” 不要单独再发起一次授权。遇到 `dependency_setup_failed` 时，请根据失败步骤检查 Python 的 `venv`、`pip` 或网络。
+
+手动运行时，前台交互终端会显示 `[y/N]`，回车默认拒绝。`--detach` 模式不等待键盘输入。只想预装依赖时，可将上方命令中的 `--help` 改为 `setup`。启动器会自动复用专用虚拟环境，无需激活：
 
 - Windows：`%LOCALAPPDATA%\D5ForumCLI\venv`
 - macOS：`~/Library/Application Support/D5ForumCLI/venv`

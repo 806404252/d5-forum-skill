@@ -551,16 +551,121 @@ def get_identity(
 
 def _load_crypto():
     try:
+        from cryptography import __version__
+        if int(__version__.split(".", 1)[0]) < 42:
+            raise ImportError
         from cryptography.hazmat.primitives import serialization
         from cryptography.hazmat.primitives.asymmetric import padding, rsa
         return serialization, padding, rsa
     except ImportError:
         raise UserFacingError(
-            "Missing `cryptography` package (required only for browser authorization). "
-            "Run the bundled launcher with `setup` (run.ps1 on Windows, run.sh on macOS) "
-            "to install into the dedicated virtual environment, then retry through that launcher.",
+            "Browser authorization needs cryptography>=42. Ask the user for permission to "
+            "download it into the dedicated D5ForumCLI virtual environment. Only after approval, "
+            "repeat the same connect command with --install-deps to install and continue. "
+            "Manual alternative: run setup.",
             code="missing_dependency",
         ) from None
+
+
+def _venv_paths() -> tuple[Path, Path]:
+    if sys.platform == "win32":
+        base = os.environ.get("LOCALAPPDATA")
+        if not base:
+            raise UserFacingError("LOCALAPPDATA is required for setup.", code="dependency_setup_failed")
+        root = Path(base) / "D5ForumCLI" / "venv"
+        return root, root / "Scripts" / "python.exe"
+    root = Path.home() / "Library" / "Application Support" / "D5ForumCLI" / "venv"
+    return root, root / "bin" / "python"
+
+
+def _install_dependencies() -> Path:
+    """Shared by explicit setup and consented connect. Never install into base Python."""
+    root, python = _venv_paths()
+    requirements = Path(__file__).resolve().with_name("requirements.txt")
+    if root.exists() and not (python.is_file() and (root / "pyvenv.cfg").is_file()):
+        raise UserFacingError(
+            f"Unrecognized environment at {root}. Repair or move it before running setup.",
+            code="dependency_setup_failed",
+        )
+    step = "creating the virtual environment (check Python venv and pip support)"
+    try:
+        if not root.exists():
+            subprocess.run([sys.executable, "-I", "-m", "venv", str(root)],
+                           check=True, capture_output=True, timeout=120)
+        step = "checking the dedicated environment (Python 3.10+ required)"
+        subprocess.run(
+            [str(python), "-I", "-B", "-c",
+             "import sys; sys.exit(sys.prefix == sys.base_prefix or sys.version_info < (3, 10))"],
+            check=True, capture_output=True, timeout=15,
+        )
+        step = "installing cryptography (check network access and pip configuration)"
+        subprocess.run(
+            [str(python), "-I", "-m", "pip", "--require-virtualenv", "--no-input",
+             "--disable-pip-version-check", "install", "-r", str(requirements)],
+            check=True, capture_output=True, timeout=180,
+        )
+    except (OSError, subprocess.SubprocessError):
+        raise UserFacingError(
+            f"Dependency setup failed while {step}. Browser authorization has not started.",
+            code="dependency_setup_failed",
+        ) from None
+    return python
+
+
+def cmd_setup(args) -> None:
+    _install_dependencies()
+    print(json.dumps({"status": "setup_complete"}))
+
+
+def _prepare_crypto(args) -> None:
+    """Resolve dependencies before detaching. An agent must never wait on stdin."""
+    try:
+        _load_crypto()
+        return
+    except UserFacingError:
+        if args.deps_checked or args.ready_file:
+            raise UserFacingError(
+                "The dedicated environment still cannot import cryptography>=42. "
+                "Check the Python installation before retrying setup.",
+                code="dependency_setup_failed",
+            ) from None
+        root, python = _venv_paths()
+        # Some agents invoke the Python file directly instead of using the launchers.
+        # Do not resolve the executable symlink: macOS venv/bin/python may point at base Python.
+        reuse = (
+            Path(sys.executable) != python
+            and Path(sys.prefix).resolve() != root.resolve()
+            and python.is_file()
+            and (root / "pyvenv.cfg").is_file()
+        )
+        if not reuse and not args.install_deps:
+            if args.detach or not sys.stdin or not sys.stdin.isatty():
+                raise
+            print("Download cryptography>=42 into the isolated D5ForumCLI environment "
+                  "and continue browser authorization? [y/N] ", end="", file=sys.stderr, flush=True)
+            if sys.stdin.readline().strip().lower() not in ("y", "yes", "是"):
+                raise UserFacingError("Installation cancelled. Authorization not started.", code="cancelled")
+
+    if not reuse:
+        python = _install_dependencies()
+    # A fresh interpreter is required for native packages. Never replay installation consent
+    # after setup, even if the package still fails to import.
+    cmd = [str(python), "-I", "-B", str(Path(__file__).resolve()), "connect", "--site", args.site]
+    for option in ("read_only", "detach", "no_open", "force"):
+        if getattr(args, option):
+            cmd.append("--" + option.replace("_", "-"))
+    if not reuse:
+        cmd.append("--deps-checked")
+    elif args.install_deps:
+        cmd.append("--install-deps")
+    try:
+        result = subprocess.run(cmd)
+    except OSError:
+        raise UserFacingError(
+            "Unable to start the dedicated Python interpreter. Check the D5ForumCLI environment.",
+            code="dependency_setup_failed",
+        ) from None
+    raise SystemExit(result.returncode)
 
 
 def _is_port_busy() -> bool:
@@ -826,8 +931,8 @@ def cmd_connect(args) -> None:
             )
         return
 
+    _prepare_crypto(args)
     store.check()
-    _load_crypto()
 
     if _is_port_busy():
         raise UserFacingError(
@@ -1811,8 +1916,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_conn = sub.add_parser("connect", help="Authorize via browser and store credential securely")
+    sub.add_parser("setup", help="Install authorization dependencies in the dedicated environment").set_defaults(func=cmd_setup)
+
+    p_conn = sub.add_parser("connect", allow_abbrev=False, help="Authorize via browser and store credential securely")
     _add_site_arg(p_conn)
+    p_conn.add_argument("--install-deps", action="store_true",
+                        help="With user consent, install missing authorization dependencies and continue")
+    p_conn.add_argument("--deps-checked", action="store_true", help=argparse.SUPPRESS)
     p_conn.add_argument("--read-only", action="store_true", help="Request read-only (read) scope")
     p_conn.add_argument("--detach", action="store_true", help="Start detached background listener and open browser (cannot be combined with --no-open)")
     p_conn.add_argument("--no-open", action="store_true", help="Print local start URL instead of opening browser (use in a persistent foreground terminal)")
@@ -1946,7 +2056,8 @@ if __name__ == "__main__":
     try:
         main()
     except UserFacingError as e:
-        print(json.dumps({"status": "failed", "code": e.code, "error": str(e)}, ensure_ascii=False), file=sys.stderr)
+        status = "confirmation_required" if e.code == "missing_dependency" else "failed"
+        print(json.dumps({"status": status, "code": e.code, "error": str(e)}, ensure_ascii=False), file=sys.stderr)
         sys.exit(1)
     except (KeyboardInterrupt, EOFError):
         print(json.dumps({"status": "failed", "code": "cancelled", "error": "Operation cancelled."}, ensure_ascii=False), file=sys.stderr)

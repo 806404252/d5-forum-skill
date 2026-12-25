@@ -55,7 +55,11 @@ If PowerShell blocks the script, follow your organization's policy. With an appr
 
 ## 2. First-time authorization
 
-Skip this for anonymous browsing. If `connect` reports `missing_dependency`, approve installation in the agent or replace `--help` above with `setup`. This explicit step downloads the authorization dependency into `%LOCALAPPDATA%\D5ForumCLI\venv` on Windows or `~/Library/Application Support/D5ForumCLI/venv` on macOS. The launchers reuse it without activation. Normal commands do not install packages.
+Skip this for anonymous browsing. If browser authorization needs `cryptography`, the agent asks permission to download it. After approval the script installs it into `%LOCALAPPDATA%\D5ForumCLI\venv` on Windows or `~/Library/Application Support/D5ForumCLI/venv` on macOS and continues the same authorization. It does not install into system Python.
+
+If WorkBuddy only reports `missing_dependency`, you can explicitly ask it to repeat the same `connect` command with `--install-deps`, keeping the site and permissions unchanged. Do not start a second connection. If `dependency_setup_failed` appears, check the reported step before retrying.
+
+In an interactive terminal, foreground `connect` asks `[y/N]` when needed. Detached and non-interactive commands never wait for keyboard input. To install dependencies without connecting, replace `--help` above with `setup`.
 
 1. Tell your AI: **"Connect my D5 Global Forum account"** (or **"Connect my D5 China Forum account"**).
    - Default permission is **`read,write`** so you can both read and post feedback without re-authorizing later. Ask for **read-only** if you only want to browse.
