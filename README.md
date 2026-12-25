@@ -100,4 +100,4 @@ Global and China credentials are stored separately using Windows DPAPI or macOS 
 
 In a development virtual environment, install `PyYAML` and run `python -B -m unittest discover -s tests -v` from the repository root. Tests use temporary folders, a package-free setup fixture and mocked forum writes. They do not test real browser login or Keychain prompts.
 
-Before release, verify authorization on each target desktop with a test account: connect read-only, restart the agent, check status, disconnect and revoke access on the forum. No open-source license has been selected. Confirm redistribution rights and add a license before distributing the project as open source.
+Before release, verify authorization on each target desktop with a test account: connect read-only, restart the agent, check status, disconnect and revoke access on the forum.
