@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.coverage
+.DS_Store
+Thumbs.db
+.env
+.env.*
+!.env.example
+*.dpapi
+*.dpapi.tmp
+*.key
+*.pem
+*.log
+d5forum_ready_*

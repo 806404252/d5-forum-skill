@@ -1,0 +1,6 @@
+interface:
+  display_name: "D5 Forum"
+  short_description: "Browse, search and post on D5 Global and China forums"
+  default_prompt: "Use $d5-forum to show the five latest public topics on D5 Global Forum without signing in."
+policy:
+  allow_implicit_invocation: true
